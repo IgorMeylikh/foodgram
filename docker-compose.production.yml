@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:13.10
+    env_file: .env
+    restart: always
+    volumes:
+      - pg_data_production:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: meylikhigor/foodgram_backend:latest
+    env_file: .env
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - static_volume:/backend_static
+      - media_volume:/app/media
+
+  frontend:
+    image: meylikhigor/foodgram_frontend:latest
+    env_file: .env
+    command: cp -r /app/build/. /frontend_static/
+    volumes:
+      - static_volume:/frontend_static
+
+  nginx:
+    image: meylikhigor/foodgram_gateway:latest
+    env_file: .env
+    restart: always
+    depends_on:
+      - backend
+    volumes:
+      - static_volume:/staticfiles
+      - media_volume:/media
+    ports:
+      - "8000:80"
+
+volumes:
+  pg_data_production:
+  static_volume:
+  media_volume:

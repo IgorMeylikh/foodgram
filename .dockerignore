@@ -1,0 +1,13 @@
+.git
+.github
+.env
+*.sqlite3
+**/__pycache__
+**/*.py[cod]
+frontend/node_modules
+frontend/build
+backend/collected_static
+backend/media
+.venv
+venv
+env
