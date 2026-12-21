@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.db.models import Count
 
 from .models import (
     Favorite,
@@ -13,6 +14,7 @@ from .models import (
 class RecipeIngredientInline(admin.TabularInline):
     model = RecipeIngredient
     extra = 1
+    min_num = 1
 
 
 @admin.register(Recipe)
@@ -36,21 +38,47 @@ class RecipeAdmin(admin.ModelAdmin):
     inlines = (RecipeIngredientInline,)
     filter_horizontal = ('tags',)
 
-    @admin.display(description='Добавлений в избранное')
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            favorites_count=Count('favorite_set'),
+        )
+
+    @admin.display(
+        description='Добавлений в избранное',
+        ordering='favorites_count',
+    )
     def favorites_count(self, obj):
-        return obj.favorites.count()
+        return obj.favorites_count
 
 
 @admin.register(Tag)
 class TagAdmin(admin.ModelAdmin):
-    list_display = ('id', 'name', 'slug')
+    list_display = ('id', 'name', 'slug', 'recipe_count')
     search_fields = ('name', 'slug')
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            recipes_count=Count('recipes', distinct=True),
+        )
+
+    @admin.display(description='Количество рецептов')
+    def recipe_count(self, obj):
+        return obj.recipes_count
 
 
 @admin.register(Ingredient)
 class IngredientAdmin(admin.ModelAdmin):
-    list_display = ('id', 'name', 'measurement_unit')
+    list_display = ('id', 'name', 'measurement_unit', 'recipe_count')
     search_fields = ('name',)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            recipes_count=Count('recipes', distinct=True),
+        )
+
+    @admin.display(description='Количество рецептов')
+    def recipe_count(self, obj):
+        return obj.recipes_count
 
 
 @admin.register(Favorite)

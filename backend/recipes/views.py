@@ -1,10 +1,16 @@
-from django.db.models import Sum
+from django.db.models import BooleanField, Exists, OuterRef, Sum, Value
 from django.http import HttpResponse
-from rest_framework import mixins, status, viewsets
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import (
+    AllowAny,
+    IsAuthenticated,
+    IsAuthenticatedOrReadOnly,
+)
 from rest_framework.response import Response
 
+from .filters import IngredientFilter, RecipeFilter
 from .models import (
     Favorite,
     Ingredient,
@@ -16,48 +22,35 @@ from .models import (
 from .permissions import IsAuthorOrReadOnly
 from .serializers import (
     IngredientSerializer,
-    RecipeCreateSerializer,
     RecipeMinifiedSerializer,
-    RecipeReadSerializer,
-    RecipeUpdateSerializer,
+    RecipeSerializer,
     TagSerializer,
 )
 
 
-def is_filter_enabled(value):
-    return (value or '').lower() in ('1', 'true')
-
-
 class TagViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Tag.objects.all().order_by('id')
+    queryset = Tag.objects.all()
     serializer_class = TagSerializer
     permission_classes = [AllowAny]
     pagination_class = None
 
 
 class IngredientViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Ingredient.objects.all().order_by('name', 'id')
+    queryset = Ingredient.objects.all()
     serializer_class = IngredientSerializer
     permission_classes = [AllowAny]
     pagination_class = None
-
-    def get_queryset(self):
-        queryset = Ingredient.objects.all().order_by('name', 'id')
-        name = self.request.query_params.get('name')
-        if name:
-            queryset = queryset.filter(name__istartswith=name)
-        return queryset
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = IngredientFilter
 
 
-class RecipeViewSet(
-    mixins.ListModelMixin,
-    mixins.RetrieveModelMixin,
-    mixins.DestroyModelMixin,
-    viewsets.GenericViewSet,
-):
+class RecipeViewSet(viewsets.ModelViewSet):
     queryset = Recipe.objects.all()
-    serializer_class = RecipeReadSerializer
+    serializer_class = RecipeSerializer
     lookup_value_regex = r'\d+'
+    permission_classes = [IsAuthenticatedOrReadOnly, IsAuthorOrReadOnly]
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = RecipeFilter
 
     def get_queryset(self):
         queryset = (
@@ -67,98 +60,32 @@ class RecipeViewSet(
                 'tags',
                 'recipe_ingredients__ingredient',
             )
-            .order_by('-created_at', '-id')
         )
-
-        if self.action != 'list':
-            return queryset
-
-        params = self.request.query_params
-
-        author = params.get('author')
-        if author is not None:
-            try:
-                queryset = queryset.filter(author_id=int(author))
-            except (TypeError, ValueError):
-                return queryset.none()
-
-        tags = params.getlist('tags')
-        if tags:
-            slugs = []
-            for raw_tag in tags:
-                slugs.extend(
-                    slug.strip()
-                    for slug in raw_tag.split(',')
-                    if slug.strip()
-                )
-            if slugs:
-                queryset = queryset.filter(
-                    tags__slug__in=slugs,
-                ).distinct()
-
         user = self.request.user
-
-        if is_filter_enabled(params.get('is_favorited')):
-            if user.is_authenticated:
-                queryset = queryset.filter(
-                    favorites__user=user,
-                ).distinct()
-            else:
-                queryset = queryset.none()
-
-        if is_filter_enabled(params.get('is_in_shopping_cart')):
-            if user.is_authenticated:
-                queryset = queryset.filter(
-                    shopping_cart__user=user,
-                ).distinct()
-            else:
-                queryset = queryset.none()
-
+        if user.is_authenticated:
+            queryset = queryset.annotate(
+                is_favorited=Exists(
+                    Favorite.objects.filter(
+                        recipe_id=OuterRef('pk'),
+                        user=user,
+                    )
+                ),
+                is_in_shopping_cart=Exists(
+                    ShoppingCart.objects.filter(
+                        recipe_id=OuterRef('pk'),
+                        user=user,
+                    )
+                ),
+            )
+        else:
+            queryset = queryset.annotate(
+                is_favorited=Value(False, output_field=BooleanField()),
+                is_in_shopping_cart=Value(
+                    False,
+                    output_field=BooleanField(),
+                ),
+            )
         return queryset
-
-    def get_permissions(self):
-        if self.action in ('list', 'retrieve', 'get_link'):
-            return [AllowAny()]
-        if self.action in ('update', 'partial_update', 'destroy'):
-            return [IsAuthenticated(), IsAuthorOrReadOnly()]
-        return [IsAuthenticated()]
-
-    def create(self, request, *args, **kwargs):
-        serializer = RecipeCreateSerializer(
-            data=request.data,
-            context=self.get_serializer_context(),
-        )
-        serializer.is_valid(raise_exception=True)
-        recipe = serializer.save()
-        response_serializer = RecipeReadSerializer(
-            recipe,
-            context=self.get_serializer_context(),
-        )
-        return Response(
-            response_serializer.data,
-            status=status.HTTP_201_CREATED,
-        )
-
-    def update(self, request, *args, **kwargs):
-        return self._update_recipe(request, partial=False)
-
-    def partial_update(self, request, *args, **kwargs):
-        return self._update_recipe(request, partial=True)
-
-    def _update_recipe(self, request, partial):
-        instance = self.get_object()
-        serializer = RecipeUpdateSerializer(
-            instance,
-            data=request.data,
-            context=self.get_serializer_context(),
-        )
-        serializer.is_valid(raise_exception=True)
-        recipe = serializer.save()
-        response_serializer = RecipeReadSerializer(
-            recipe,
-            context=self.get_serializer_context(),
-        )
-        return Response(response_serializer.data)
 
     @action(detail=True, methods=['get'], url_path='get-link')
     def get_link(self, request, pk=None):
@@ -166,82 +93,86 @@ class RecipeViewSet(
         short_link = request.build_absolute_uri(f'/s/{recipe.id}/')
         return Response({'short-link': short_link})
 
-    def _get_minified_recipe_response(self, recipe, status_code):
-        serializer = RecipeMinifiedSerializer(
-            recipe,
-            context=self.get_serializer_context(),
-        )
-        return Response(serializer.data, status=status_code)
-
-    @action(detail=True, methods=['post', 'delete'], url_path='favorite')
-    def favorite(self, request, pk=None):
-        recipe = self.get_object()
-
+    def _change_user_recipe_relation(
+        self,
+        request,
+        recipe,
+        model,
+        existing_message,
+        missing_message,
+    ):
         if request.method == 'POST':
-            _, created = Favorite.objects.get_or_create(
+            _, created = model.objects.get_or_create(
                 user=request.user,
                 recipe=recipe,
             )
             if not created:
                 return Response(
-                    {'errors': 'Рецепт уже добавлен в избранное.'},
+                    {'errors': existing_message},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            return self._get_minified_recipe_response(
+            serializer = RecipeMinifiedSerializer(
                 recipe,
-                status.HTTP_201_CREATED,
+                context=self.get_serializer_context(),
+            )
+            return Response(
+                serializer.data,
+                status=status.HTTP_201_CREATED,
             )
 
-        deleted, _ = Favorite.objects.filter(
+        deleted, _ = model.objects.filter(
             user=request.user,
             recipe=recipe,
         ).delete()
         if not deleted:
             return Response(
-                {'errors': 'Рецепта нет в избранном.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        return Response(status=status.HTTP_204_NO_CONTENT)
-
-    @action(detail=True, methods=['post', 'delete'], url_path='shopping_cart')
-    def shopping_cart(self, request, pk=None):
-        recipe = self.get_object()
-
-        if request.method == 'POST':
-            _, created = ShoppingCart.objects.get_or_create(
-                user=request.user,
-                recipe=recipe,
-            )
-            if not created:
-                return Response(
-                    {'errors': 'Рецепт уже добавлен в список покупок.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            return self._get_minified_recipe_response(
-                recipe,
-                status.HTTP_201_CREATED,
-            )
-
-        deleted, _ = ShoppingCart.objects.filter(
-            user=request.user,
-            recipe=recipe,
-        ).delete()
-        if not deleted:
-            return Response(
-                {'errors': 'Рецепта нет в списке покупок.'},
+                {'errors': missing_message},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(
+        detail=True,
+        methods=['post', 'delete'],
+        url_path='favorite',
+        permission_classes=[IsAuthenticated],
+    )
+    def favorite(self, request, pk=None):
+        recipe = self.get_object()
+        return self._change_user_recipe_relation(
+            request,
+            recipe,
+            Favorite,
+            'Рецепт уже добавлен в избранное.',
+            'Рецепта нет в избранном.',
+        )
+
+    @action(
+        detail=True,
+        methods=['post', 'delete'],
+        url_path='shopping_cart',
+        permission_classes=[IsAuthenticated],
+    )
+    def shopping_cart(self, request, pk=None):
+        recipe = self.get_object()
+        return self._change_user_recipe_relation(
+            request,
+            recipe,
+            ShoppingCart,
+            'Рецепт уже добавлен в список покупок.',
+            'Рецепта нет в списке покупок.',
+        )
+
+    @action(
         detail=False,
         methods=['get'],
         url_path='download_shopping_cart',
+        permission_classes=[IsAuthenticated],
     )
     def download_shopping_cart(self, request):
         rows = (
             RecipeIngredient.objects
-            .filter(recipe__shopping_cart__user=request.user)
+            .filter(recipe__shoppingcart_set__user=request.user)
             .values(
                 'ingredient__name',
                 'ingredient__measurement_unit',

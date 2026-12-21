@@ -1,66 +1,41 @@
-from rest_framework import mixins, status, viewsets
+from django.contrib.auth import get_user_model
+from djoser.views import UserViewSet as DjoserUserViewSet
+from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Subscription, User
+from .models import Subscription
 from .serializers import (
     AvatarSerializer,
-    SetPasswordSerializer,
-    UserCreateSerializer,
     UserSerializer,
     UserWithRecipesSerializer,
 )
 
+User = get_user_model()
 
-class UserViewSet(
-    mixins.ListModelMixin,
-    mixins.RetrieveModelMixin,
-    mixins.CreateModelMixin,
-    viewsets.GenericViewSet,
-):
-    queryset = User.objects.all().order_by('id')
+
+class UserViewSet(DjoserUserViewSet):
+    queryset = User.objects.all()
     serializer_class = UserSerializer
     lookup_value_regex = r'\d+'
 
-    def get_queryset(self):
-        return User.objects.all().order_by('id')
-
-    def get_permissions(self):
-        if self.action in ('list', 'retrieve', 'create', 'reset_password'):
-            return [AllowAny()]
-        return [IsAuthenticated()]
-
-    def get_serializer_class(self):
-        if self.action == 'create':
-            return UserCreateSerializer
-        if self.action == 'set_password':
-            return SetPasswordSerializer
-        if self.action == 'avatar':
-            return AvatarSerializer
-        if self.action in ('subscriptions', 'subscribe'):
-            return UserWithRecipesSerializer
-        return UserSerializer
-
-    @action(detail=False, methods=['get'], url_path='me')
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path='me',
+        permission_classes=[IsAuthenticated],
+    )
     def me(self, request):
-        serializer = UserSerializer(
-            request.user,
-            context=self.get_serializer_context(),
-        )
+        serializer = self.get_serializer(request.user)
         return Response(serializer.data)
 
-    @action(detail=False, methods=['post'], url_path='set_password')
-    def set_password(self, request):
-        serializer = SetPasswordSerializer(
-            data=request.data,
-            context=self.get_serializer_context(),
-        )
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response(status=status.HTTP_204_NO_CONTENT)
-
-    @action(detail=False, methods=['put', 'delete'], url_path='me/avatar')
+    @action(
+        detail=False,
+        methods=['put', 'delete'],
+        url_path='me/avatar',
+        permission_classes=[IsAuthenticated],
+    )
     def avatar(self, request):
         user = request.user
 
@@ -97,13 +72,17 @@ class UserViewSet(
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @action(detail=False, methods=['get'], url_path='subscriptions')
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path='subscriptions',
+        permission_classes=[IsAuthenticated],
+    )
     def subscriptions(self, request):
         queryset = (
             User.objects
             .filter(followers__user=request.user)
             .distinct()
-            .order_by('id')
         )
         page = self.paginate_queryset(queryset)
         if page is not None:
@@ -121,8 +100,13 @@ class UserViewSet(
         )
         return Response(serializer.data)
 
-    @action(detail=True, methods=['post', 'delete'], url_path='subscribe')
-    def subscribe(self, request, pk=None):
+    @action(
+        detail=True,
+        methods=['post', 'delete'],
+        url_path='subscribe',
+        permission_classes=[IsAuthenticated],
+    )
+    def subscribe(self, request, id=None):
         author = self.get_object()
 
         if request.method == 'POST':
@@ -156,10 +140,3 @@ class UserViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-    @action(detail=False, methods=['post'], url_path='reset_password')
-    def reset_password(self, request):
-        return Response(
-            {'detail': 'Инструкция по сбросу пароля отправлена на email.'},
-            status=status.HTTP_200_OK,
-        )

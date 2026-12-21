@@ -64,7 +64,7 @@ DB_HOST=db
 DB_PORT=5432
 SECRET_KEY=<секретный ключ>
 DEBUG=False
-ALLOWED_HOSTS=*
+ALLOWED_HOSTS=meylikh.chickenkiller.com,51.250.67.207,localhost,127.0.0.1
 CSRF_TRUSTED_ORIGINS=https://meylikh.chickenkiller.com
 ```
 

@@ -1,26 +1,36 @@
 from django.contrib import admin
+from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from django.contrib.auth.forms import UserChangeForm, UserCreationForm
+from django.contrib.auth.forms import (
+    UserChangeForm as BaseUserChangeForm,
+    UserCreationForm as BaseUserCreationForm,
+)
+from django.contrib.auth.models import Group
+from django.db.models import Count
 
-from .models import Subscription, User
+from .models import Subscription
+
+User = get_user_model()
+
+admin.site.unregister(Group)
 
 
-class CustomUserCreationForm(UserCreationForm):
-    class Meta(UserCreationForm.Meta):
+class UserCreationForm(BaseUserCreationForm):
+    class Meta(BaseUserCreationForm.Meta):
         model = User
         fields = ('email', 'username', 'first_name', 'last_name')
 
 
-class CustomUserChangeForm(UserChangeForm):
-    class Meta(UserChangeForm.Meta):
+class UserChangeForm(BaseUserChangeForm):
+    class Meta(BaseUserChangeForm.Meta):
         model = User
         fields = '__all__'
 
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    form = CustomUserChangeForm
-    add_form = CustomUserCreationForm
+    form = UserChangeForm
+    add_form = UserCreationForm
     list_display = (
         'id',
         'email',
@@ -28,10 +38,11 @@ class UserAdmin(BaseUserAdmin):
         'first_name',
         'last_name',
         'is_staff',
+        'recipe_count',
     )
     list_filter = ('is_staff', 'is_superuser', 'is_active')
     search_fields = ('email', 'username', 'first_name', 'last_name')
-    ordering = ('id',)
+    ordering = ('username',)
     fieldsets = (
         (None, {'fields': ('email', 'password')}),
         (
@@ -77,6 +88,15 @@ class UserAdmin(BaseUserAdmin):
             },
         ),
     )
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            recipes_count=Count('recipes', distinct=True),
+        )
+
+    @admin.display(description='Количество рецептов')
+    def recipe_count(self, obj):
+        return obj.recipes_count
 
 
 @admin.register(Subscription)

@@ -27,7 +27,7 @@ services:
       DB_PORT: 5432
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-django-insecure-local-foodgram-key}
-      ALLOWED_HOSTS: "*"
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
       STATIC_ROOT: /backend_static/static
       MEDIA_ROOT: /app/media
     volumes:

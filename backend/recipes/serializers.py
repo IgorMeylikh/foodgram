@@ -1,13 +1,12 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from foodgram.fields import Base64ImageField
 from users.serializers import UserSerializer
 from .models import (
-    Favorite,
     Ingredient,
     Recipe,
     RecipeIngredient,
-    ShoppingCart,
     Tag,
 )
 
@@ -36,27 +35,44 @@ class RecipeMinifiedSerializer(serializers.ModelSerializer):
 
 
 class RecipeIngredientReadSerializer(serializers.ModelSerializer):
-    id = serializers.IntegerField(source='ingredient.id', read_only=True)
+    id = serializers.PrimaryKeyRelatedField(
+        queryset=Ingredient.objects.all(),
+        source='ingredient',
+    )
     name = serializers.CharField(source='ingredient.name', read_only=True)
     measurement_unit = serializers.CharField(
         source='ingredient.measurement_unit',
         read_only=True,
     )
-    amount = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = RecipeIngredient
         fields = ('id', 'name', 'measurement_unit', 'amount')
-        read_only_fields = fields
 
 
-class RecipeReadSerializer(serializers.ModelSerializer):
-    tags = TagSerializer(many=True, read_only=True)
+class TagPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
+    def use_pk_only_optimization(self):
+        return False
+
+    def to_representation(self, value):
+        return TagSerializer(value).data
+
+
+class RecipeSerializer(serializers.ModelSerializer):
+    tags = TagPrimaryKeyRelatedField(
+        queryset=Tag.objects.all(),
+        many=True,
+        required=True,
+    )
     author = UserSerializer(read_only=True)
-    ingredients = serializers.SerializerMethodField()
-    is_favorited = serializers.SerializerMethodField()
-    is_in_shopping_cart = serializers.SerializerMethodField()
-    image = serializers.ImageField(read_only=True)
+    ingredients = RecipeIngredientReadSerializer(
+        many=True,
+        source='recipe_ingredients',
+        required=True,
+    )
+    is_favorited = serializers.BooleanField(read_only=True)
+    is_in_shopping_cart = serializers.BooleanField(read_only=True)
+    image = Base64ImageField(required=False)
 
     class Meta:
         model = Recipe
@@ -72,40 +88,13 @@ class RecipeReadSerializer(serializers.ModelSerializer):
             'text',
             'cooking_time',
         )
-        read_only_fields = fields
-
-    def get_ingredients(self, obj):
-        serializer = RecipeIngredientReadSerializer(
-            obj.recipe_ingredients.all(),
-            many=True,
+        read_only_fields = (
+            'id',
+            'author',
+            'is_favorited',
+            'is_in_shopping_cart',
         )
-        return serializer.data
 
-    def get_is_favorited(self, obj):
-        request = self.context.get('request')
-        if not request or not request.user.is_authenticated:
-            return False
-        return Favorite.objects.filter(
-            recipe=obj,
-            user=request.user,
-        ).exists()
-
-    def get_is_in_shopping_cart(self, obj):
-        request = self.context.get('request')
-        if not request or not request.user.is_authenticated:
-            return False
-        return ShoppingCart.objects.filter(
-            recipe=obj,
-            user=request.user,
-        ).exists()
-
-
-class IngredientAmountSerializer(serializers.Serializer):
-    id = serializers.IntegerField(min_value=1)
-    amount = serializers.IntegerField(min_value=1)
-
-
-class RecipeValidationMixin:
     def validate_tags(self, value):
         if not value:
             raise serializers.ValidationError(
@@ -122,52 +111,36 @@ class RecipeValidationMixin:
             raise serializers.ValidationError(
                 'Нужно указать хотя бы один ингредиент.'
             )
-        ingredient_ids = [item['id'] for item in value]
+        ingredient_ids = [item['ingredient'].pk for item in value]
         if len(ingredient_ids) != len(set(ingredient_ids)):
             raise serializers.ValidationError(
                 'Ингредиенты не должны повторяться.'
             )
-        existing_ids = set(
-            Ingredient.objects
-            .filter(id__in=ingredient_ids)
-            .values_list('id', flat=True)
-        )
-        if existing_ids != set(ingredient_ids):
-            raise serializers.ValidationError(
-                'Указан несуществующий ингредиент.'
-            )
         return value
 
+    def validate(self, attrs):
+        if self.instance is None:
+            if 'image' not in attrs:
+                raise serializers.ValidationError(
+                    {'image': ['Обязательное поле.']}
+                )
+            return attrs
 
-class RecipeCreateSerializer(
-    RecipeValidationMixin,
-    serializers.ModelSerializer,
-):
-    ingredients = IngredientAmountSerializer(many=True, required=True)
-    tags = serializers.PrimaryKeyRelatedField(
-        queryset=Tag.objects.all(),
-        many=True,
-        required=True,
-    )
-    image = Base64ImageField(required=True)
-    name = serializers.CharField(
-        max_length=256,
-        required=True,
-        allow_blank=False,
-    )
-    text = serializers.CharField(required=True, allow_blank=False)
-    cooking_time = serializers.IntegerField(required=True, min_value=1)
-
-    class Meta:
-        model = Recipe
-        fields = (
-            'ingredients',
-            'tags',
-            'image',
-            'name',
-            'text',
-            'cooking_time',
+        required_fields = (
+            ('ingredients', 'recipe_ingredients'),
+            ('tags', 'tags'),
+            ('name', 'name'),
+            ('text', 'text'),
+            ('cooking_time', 'cooking_time'),
         )
+        missing_fields = {
+            field_name: ['Обязательное поле.']
+            for field_name, source in required_fields
+            if source not in attrs
+        }
+        if missing_fields:
+            raise serializers.ValidationError(missing_fields)
+        return attrs
 
     @staticmethod
     def _create_recipe_ingredients(recipe, ingredients):
@@ -175,77 +148,33 @@ class RecipeCreateSerializer(
             [
                 RecipeIngredient(
                     recipe=recipe,
-                    ingredient_id=item['id'],
+                    ingredient=item['ingredient'],
                     amount=item['amount'],
                 )
                 for item in ingredients
             ]
         )
 
+    @transaction.atomic
     def create(self, validated_data):
-        ingredients = validated_data.pop('ingredients')
+        ingredients = validated_data.pop('recipe_ingredients')
         tags = validated_data.pop('tags')
         author = self.context['request'].user
         recipe = Recipe.objects.create(author=author, **validated_data)
         recipe.tags.set(tags)
         self._create_recipe_ingredients(recipe, ingredients)
+        recipe.is_favorited = False
+        recipe.is_in_shopping_cart = False
         return recipe
 
-
-class RecipeUpdateSerializer(
-    RecipeValidationMixin,
-    serializers.ModelSerializer,
-):
-    ingredients = IngredientAmountSerializer(many=True, required=True)
-    tags = serializers.PrimaryKeyRelatedField(
-        queryset=Tag.objects.all(),
-        many=True,
-        required=True,
-    )
-    image = Base64ImageField(required=False)
-    name = serializers.CharField(
-        max_length=256,
-        required=True,
-        allow_blank=False,
-    )
-    text = serializers.CharField(required=True, allow_blank=False)
-    cooking_time = serializers.IntegerField(required=True, min_value=1)
-
-    class Meta:
-        model = Recipe
-        fields = (
-            'ingredients',
-            'tags',
-            'image',
-            'name',
-            'text',
-            'cooking_time',
-        )
-
+    @transaction.atomic
     def update(self, instance, validated_data):
-        ingredients = validated_data.pop('ingredients')
-        tags = validated_data.pop('tags')
-        image = validated_data.pop('image', None)
-
-        old_image_name = None
-        old_storage = None
-        if image is not None:
-            if instance.image:
-                old_image_name = instance.image.name
-                old_storage = instance.image.storage
-            instance.image = image
-
-        for attribute, value in validated_data.items():
-            setattr(instance, attribute, value)
-        instance.save()
-
-        if old_image_name and old_image_name != instance.image.name:
-            old_storage.delete(old_image_name)
-
-        instance.tags.set(tags)
-        instance.recipe_ingredients.all().delete()
-        RecipeCreateSerializer._create_recipe_ingredients(
-            instance,
-            ingredients,
-        )
-        return instance
+        ingredients = validated_data.pop('recipe_ingredients', None)
+        tags = validated_data.pop('tags', None)
+        recipe = super().update(instance, validated_data)
+        if tags is not None:
+            recipe.tags.set(tags)
+        if ingredients is not None:
+            recipe.ingredients.clear()
+            self._create_recipe_ingredients(recipe, ingredients)
+        return recipe
