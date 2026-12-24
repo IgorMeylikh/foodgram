@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import BooleanField, Exists, OuterRef, Value
 
 from .constants import (
     INGREDIENT_MEASUREMENT_UNIT_MAX_LENGTH,
@@ -60,6 +61,40 @@ class Ingredient(models.Model):
         return f'{self.name} ({self.measurement_unit})'
 
 
+class RecipeQuerySet(models.QuerySet):
+    def with_user_annotations(self, user):
+        queryset = (
+            self
+            .select_related('author')
+            .prefetch_related(
+                'tags',
+                'recipe_ingredients__ingredient',
+            )
+        )
+        if user.is_authenticated:
+            return queryset.annotate(
+                is_favorited=Exists(
+                    Favorite.objects.filter(
+                        recipe_id=OuterRef('pk'),
+                        user=user,
+                    )
+                ),
+                is_in_shopping_cart=Exists(
+                    ShoppingCart.objects.filter(
+                        recipe_id=OuterRef('pk'),
+                        user=user,
+                    )
+                ),
+            )
+        return queryset.annotate(
+            is_favorited=Value(False, output_field=BooleanField()),
+            is_in_shopping_cart=Value(
+                False,
+                output_field=BooleanField(),
+            ),
+        )
+
+
 class Recipe(models.Model):
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -92,7 +127,10 @@ class Recipe(models.Model):
         validators=[
             MinValueValidator(
                 MIN_COOKING_TIME,
-                message='Время приготовления должно быть не меньше 1 минуты.',
+                message=(
+                    'Время приготовления должно быть не меньше '
+                    f'{MIN_COOKING_TIME} минуты.'
+                ),
             ),
         ],
     )
@@ -100,6 +138,8 @@ class Recipe(models.Model):
         'Дата публикации',
         auto_now_add=True,
     )
+
+    objects = RecipeQuerySet.as_manager()
 
     class Meta:
         ordering = ('-created_at',)
@@ -128,7 +168,10 @@ class RecipeIngredient(models.Model):
         validators=[
             MinValueValidator(
                 MIN_INGREDIENT_AMOUNT,
-                message='Количество должно быть не меньше 1.',
+                message=(
+                    'Количество должно быть не меньше '
+                    f'{MIN_INGREDIENT_AMOUNT}.'
+                ),
             ),
         ],
     )

@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.db.models import Count
 
+from foodgram.admin_mixins import RecipeCountAdminMixin
 from .models import (
     Favorite,
     Ingredient,
@@ -52,33 +53,15 @@ class RecipeAdmin(admin.ModelAdmin):
 
 
 @admin.register(Tag)
-class TagAdmin(admin.ModelAdmin):
+class TagAdmin(RecipeCountAdminMixin, admin.ModelAdmin):
     list_display = ('id', 'name', 'slug', 'recipe_count')
     search_fields = ('name', 'slug')
 
-    def get_queryset(self, request):
-        return super().get_queryset(request).annotate(
-            recipes_count=Count('recipes', distinct=True),
-        )
-
-    @admin.display(description='Количество рецептов')
-    def recipe_count(self, obj):
-        return obj.recipes_count
-
 
 @admin.register(Ingredient)
-class IngredientAdmin(admin.ModelAdmin):
+class IngredientAdmin(RecipeCountAdminMixin, admin.ModelAdmin):
     list_display = ('id', 'name', 'measurement_unit', 'recipe_count')
     search_fields = ('name',)
-
-    def get_queryset(self, request):
-        return super().get_queryset(request).annotate(
-            recipes_count=Count('recipes', distinct=True),
-        )
-
-    @admin.display(description='Количество рецептов')
-    def recipe_count(self, obj):
-        return obj.recipes_count
 
 
 @admin.register(Favorite)

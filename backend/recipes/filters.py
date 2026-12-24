@@ -1,11 +1,10 @@
-import django_filters
-from django_filters.widgets import BooleanWidget
+from django_filters import rest_framework as filters
 
 from .models import Ingredient, Recipe, Tag
 
 
-class IngredientFilter(django_filters.FilterSet):
-    name = django_filters.CharFilter(
+class IngredientFilter(filters.FilterSet):
+    name = filters.CharFilter(
         field_name='name',
         lookup_expr='istartswith',
     )
@@ -15,37 +14,21 @@ class IngredientFilter(django_filters.FilterSet):
         fields = ('name',)
 
 
-class RecipeFilter(django_filters.FilterSet):
-    author = django_filters.NumberFilter(field_name='author_id')
-    tags = django_filters.ModelMultipleChoiceFilter(
+class RecipeFilter(filters.FilterSet):
+    tags = filters.ModelMultipleChoiceFilter(
         field_name='tags__slug',
         to_field_name='slug',
         queryset=Tag.objects.all(),
         distinct=True,
     )
-    is_favorited = django_filters.BooleanFilter(
-        method='filter_is_favorited',
-        widget=BooleanWidget(),
-    )
-    is_in_shopping_cart = django_filters.BooleanFilter(
-        method='filter_is_in_shopping_cart',
-        widget=BooleanWidget(),
-    )
+    is_favorited = filters.BooleanFilter()
+    is_in_shopping_cart = filters.BooleanFilter()
 
     class Meta:
         model = Recipe
-        fields = ()
-
-    def filter_is_favorited(self, queryset, name, value):
-        if not value:
-            return queryset
-        if not self.request.user.is_authenticated:
-            return queryset.none()
-        return queryset.filter(is_favorited=True)
-
-    def filter_is_in_shopping_cart(self, queryset, name, value):
-        if not value:
-            return queryset
-        if not self.request.user.is_authenticated:
-            return queryset.none()
-        return queryset.filter(is_in_shopping_cart=True)
+        fields = (
+            'author',
+            'tags',
+            'is_favorited',
+            'is_in_shopping_cart',
+        )

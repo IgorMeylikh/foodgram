@@ -58,21 +58,23 @@ class TagPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
         return TagSerializer(value).data
 
 
-class RecipeSerializer(serializers.ModelSerializer):
-    tags = TagPrimaryKeyRelatedField(
-        queryset=Tag.objects.all(),
-        many=True,
-        required=True,
-    )
+class RecipeReadSerializer(serializers.ModelSerializer):
+    tags = TagSerializer(many=True, read_only=True)
     author = UserSerializer(read_only=True)
     ingredients = RecipeIngredientReadSerializer(
         many=True,
         source='recipe_ingredients',
-        required=True,
+        read_only=True,
     )
-    is_favorited = serializers.BooleanField(read_only=True)
-    is_in_shopping_cart = serializers.BooleanField(read_only=True)
-    image = Base64ImageField(required=False)
+    is_favorited = serializers.BooleanField(
+        read_only=True,
+        default=False,
+    )
+    is_in_shopping_cart = serializers.BooleanField(
+        read_only=True,
+        default=False,
+    )
+    image = serializers.ImageField(read_only=True)
 
     class Meta:
         model = Recipe
@@ -88,12 +90,35 @@ class RecipeSerializer(serializers.ModelSerializer):
             'text',
             'cooking_time',
         )
-        read_only_fields = (
-            'id',
-            'author',
-            'is_favorited',
-            'is_in_shopping_cart',
+        read_only_fields = fields
+
+
+class RecipeWriteSerializer(serializers.ModelSerializer):
+    tags = TagPrimaryKeyRelatedField(
+        queryset=Tag.objects.all(),
+        many=True,
+        required=True,
+    )
+    ingredients = RecipeIngredientReadSerializer(
+        many=True,
+        source='recipe_ingredients',
+        required=True,
+    )
+    image = Base64ImageField(required=True)
+
+    class Meta:
+        model = Recipe
+        fields = (
+            'tags',
+            'ingredients',
+            'image',
+            'name',
+            'text',
+            'cooking_time',
         )
+
+    def to_representation(self, instance):
+        return RecipeReadSerializer(instance, context=self.context).data
 
     def validate_tags(self, value):
         if not value:
@@ -118,12 +143,13 @@ class RecipeSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_image(self, value):
+        if not value:
+            raise serializers.ValidationError('Обязательное поле.')
+        return value
+
     def validate(self, attrs):
         if self.instance is None:
-            if 'image' not in attrs:
-                raise serializers.ValidationError(
-                    {'image': ['Обязательное поле.']}
-                )
             return attrs
 
         required_fields = (
@@ -163,18 +189,14 @@ class RecipeSerializer(serializers.ModelSerializer):
         recipe = Recipe.objects.create(author=author, **validated_data)
         recipe.tags.set(tags)
         self._create_recipe_ingredients(recipe, ingredients)
-        recipe.is_favorited = False
-        recipe.is_in_shopping_cart = False
         return recipe
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        ingredients = validated_data.pop('recipe_ingredients', None)
-        tags = validated_data.pop('tags', None)
+        ingredients = validated_data.pop('recipe_ingredients')
+        tags = validated_data.pop('tags')
         recipe = super().update(instance, validated_data)
-        if tags is not None:
-            recipe.tags.set(tags)
-        if ingredients is not None:
-            recipe.ingredients.clear()
-            self._create_recipe_ingredients(recipe, ingredients)
+        recipe.tags.set(tags)
+        recipe.ingredients.clear()
+        self._create_recipe_ingredients(recipe, ingredients)
         return recipe

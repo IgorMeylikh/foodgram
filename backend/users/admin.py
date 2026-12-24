@@ -6,8 +6,8 @@ from django.contrib.auth.forms import (
     UserCreationForm as BaseUserCreationForm,
 )
 from django.contrib.auth.models import Group
-from django.db.models import Count
 
+from foodgram.admin_mixins import RecipeCountAdminMixin
 from .models import Subscription
 
 User = get_user_model()
@@ -28,7 +28,7 @@ class UserChangeForm(BaseUserChangeForm):
 
 
 @admin.register(User)
-class UserAdmin(BaseUserAdmin):
+class UserAdmin(RecipeCountAdminMixin, BaseUserAdmin):
     form = UserChangeForm
     add_form = UserCreationForm
     list_display = (
@@ -88,15 +88,6 @@ class UserAdmin(BaseUserAdmin):
             },
         ),
     )
-
-    def get_queryset(self, request):
-        return super().get_queryset(request).annotate(
-            recipes_count=Count('recipes', distinct=True),
-        )
-
-    @admin.display(description='Количество рецептов')
-    def recipe_count(self, obj):
-        return obj.recipes_count
 
 
 @admin.register(Subscription)
